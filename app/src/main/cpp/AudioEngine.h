@@ -29,7 +29,7 @@ public:
     // Live System Audio Streaming Controls
     void setLiveStreamingEnabled(bool enabled);
     bool isLiveStreaming() const { return mIsLiveStreaming.load(); }
-    void writeLivePcmData(const float *pcmData, int32_t numSamples);
+    void writeLivePcmData(const float *pcmData, int32_t numSamples, int32_t channels = 2);
     float getOutputPeakDb();
     size_t getLiveRingBufferOccupancy() const;
     uint64_t getOverflowCount() const { return mOverflowCount.load(); }
@@ -140,7 +140,11 @@ private:
     std::atomic<uint64_t> mOverflowCount{0};
     std::atomic<uint64_t> mUnderflowCount{0};
     std::atomic<bool> mIsLiveStreaming{false};
+    std::atomic<bool> mIsWritingLivePcm{false};
     std::atomic<float> mOutputPeak{0.0f};
+
+    float mLeftoverSample{0.0f};
+    bool mHasLeftoverSample{false};
 
     std::atomic<float> mTrackVol{1.0f};
 

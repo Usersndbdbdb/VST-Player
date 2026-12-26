@@ -54,8 +54,13 @@ bool AudioEngine::createPlaybackStream() {
 void AudioEngine::setLiveStreamingEnabled(bool enabled) {
     mIsLiveStreaming.store(enabled);
     if (!enabled) {
+        while (mIsWritingLivePcm.load(std::memory_order_relaxed)) {
+            // Wait for writer thread to finish
+        }
         mLiveReadFrame.store(0, std::memory_order_release);
         mLiveWriteFrame.store(0, std::memory_order_release);
+        mHasLeftoverSample = false;
+        mLeftoverSample = 0.0f;
     }
 }
 
@@ -65,30 +70,66 @@ size_t AudioEngine::getLiveRingBufferOccupancy() const {
     return (writeFrame + LIVE_BUFFER_CAPACITY_FRAMES - readFrame) % LIVE_BUFFER_CAPACITY_FRAMES;
 }
 
-void AudioEngine::writeLivePcmData(const float *pcmData, int32_t numSamples) {
+void AudioEngine::writeLivePcmData(const float *pcmData, int32_t numSamples, int32_t channels) {
     if (!mIsLiveStreaming.load() || pcmData == nullptr || numSamples <= 0) return;
 
-    size_t framesToWrite = static_cast<size_t>(numSamples / 2);
-    if (framesToWrite == 0) return;
+    mIsWritingLivePcm.store(true, std::memory_order_relaxed);
 
-    size_t writeFrame = mLiveWriteFrame.load(std::memory_order_relaxed);
-    size_t readFrame = mLiveReadFrame.load(std::memory_order_acquire);
+    std::vector<float> tempStereo;
+    tempStereo.reserve(numSamples * 2 + 2);
 
-    size_t availableReadFrames = (writeFrame + LIVE_BUFFER_CAPACITY_FRAMES - readFrame) % LIVE_BUFFER_CAPACITY_FRAMES;
-    size_t availableWriteFrames = LIVE_BUFFER_CAPACITY_FRAMES - 1 - availableReadFrames;
+    int inChannels = (channels <= 1) ? 1 : 2;
 
-    size_t framesAccepted = std::min(framesToWrite, availableWriteFrames);
-    if (framesAccepted < framesToWrite) {
-        mOverflowCount.fetch_add(framesToWrite - framesAccepted, std::memory_order_relaxed);
+    if (inChannels == 1) {
+        for (int i = 0; i < numSamples; ++i) {
+            float s = pcmData[i];
+            tempStereo.push_back(s);
+            tempStereo.push_back(s);
+        }
+    } else {
+        int idx = 0;
+        if (mHasLeftoverSample && numSamples > 0) {
+            tempStereo.push_back(mLeftoverSample);
+            tempStereo.push_back(pcmData[0]);
+            idx = 1;
+            mHasLeftoverSample = false;
+        }
+
+        while (idx + 1 < numSamples) {
+            tempStereo.push_back(pcmData[idx]);
+            tempStereo.push_back(pcmData[idx + 1]);
+            idx += 2;
+        }
+
+        if (idx < numSamples) {
+            mLeftoverSample = pcmData[idx];
+            mHasLeftoverSample = true;
+        }
     }
 
-    for (size_t f = 0; f < framesAccepted; ++f) {
-        size_t bufIdx = ((writeFrame + f) % LIVE_BUFFER_CAPACITY_FRAMES) * 2;
-        mLiveRingBuffer[bufIdx] = pcmData[f * 2];
-        mLiveRingBuffer[bufIdx + 1] = pcmData[f * 2 + 1];
+    size_t framesToWrite = tempStereo.size() / 2;
+    if (framesToWrite > 0) {
+        size_t writeFrame = mLiveWriteFrame.load(std::memory_order_relaxed);
+        size_t readFrame = mLiveReadFrame.load(std::memory_order_acquire);
+
+        size_t availableReadFrames = (writeFrame + LIVE_BUFFER_CAPACITY_FRAMES - readFrame) % LIVE_BUFFER_CAPACITY_FRAMES;
+        size_t availableWriteFrames = LIVE_BUFFER_CAPACITY_FRAMES - 1 - availableReadFrames;
+
+        size_t framesAccepted = std::min(framesToWrite, availableWriteFrames);
+        if (framesAccepted < framesToWrite) {
+            mOverflowCount.fetch_add(framesToWrite - framesAccepted, std::memory_order_relaxed);
+        }
+
+        for (size_t f = 0; f < framesAccepted; ++f) {
+            size_t bufIdx = ((writeFrame + f) % LIVE_BUFFER_CAPACITY_FRAMES) * 2;
+            mLiveRingBuffer[bufIdx] = tempStereo[f * 2];
+            mLiveRingBuffer[bufIdx + 1] = tempStereo[f * 2 + 1];
+        }
+
+        mLiveWriteFrame.store((writeFrame + framesAccepted) % LIVE_BUFFER_CAPACITY_FRAMES, std::memory_order_release);
     }
 
-    mLiveWriteFrame.store((writeFrame + framesAccepted) % LIVE_BUFFER_CAPACITY_FRAMES, std::memory_order_release);
+    mIsWritingLivePcm.store(false, std::memory_order_relaxed);
 }
 
 float AudioEngine::getOutputPeakDb() {

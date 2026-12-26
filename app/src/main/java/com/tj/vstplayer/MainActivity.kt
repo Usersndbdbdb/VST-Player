@@ -266,11 +266,13 @@ fun MainAppScaffold(
             try {
                 val eqArr = FloatArray(10) { eqGains[it] }
                 val dspState = DspStateParams(
+                    isEqEnabled = isEqEnabled,
                     eqGains = eqArr,
-                    isCompEnabled = isCompEnabled, compThresh = compThresholdDb, compRatio = compRatio, compAttack = compAttackMs, compRelease = compReleaseMs, compMakeup = compMakeupGainDb,
+                    isCompEnabled = isCompEnabled, compThresh = compThresholdDb, compRatio = compRatio, compAttack = compAttackMs, compRelease = compReleaseMs, compMakeup = compMakeupGainDb, compWet = compWetMix,
                     isDelayEnabled = isDelayEnabled, delayTime = delayTimeMs, delayFeedback = delayFeedback, delayWet = delayWet,
-                    isReverbEnabled = isReverbEnabled, reverbRoom = reverbRoomSize, reverbDamp = reverbDamping, reverbWet = reverbWet,
-                    isLimiterEnabled = isLimiterEnabled, limiterCeiling = limiterCeilingDb, limiterThresh = limiterThresholdDb
+                    isReverbEnabled = isReverbEnabled, reverbRoom = reverbRoomSize, reverbDamp = reverbDamping, reverbWet = reverbWet, reverbDry = 1.0f, reverbWidth = 1.0f,
+                    isLimiterEnabled = isLimiterEnabled, limiterCeiling = limiterCeilingDb, limiterThresh = limiterThresholdDb, limiterRelease = limiterReleaseMs,
+                    masterVolume = masterVolume
                 )
 
                 val fileSize = context.contentResolver.openFileDescriptor(uri, "r")?.use { it.statSize } ?: 0L

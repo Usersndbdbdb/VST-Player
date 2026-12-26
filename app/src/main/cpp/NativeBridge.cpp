@@ -47,12 +47,12 @@ Java_com_tj_vstplayer_audio_AudioEngineManager_nSetLiveStreamingEnabled(JNIEnv *
 }
 
 JNIEXPORT void JNICALL
-Java_com_tj_vstplayer_audio_AudioEngineManager_nWriteLivePcmData(JNIEnv *env, jobject thiz, jfloatArray pcmData, jint numSamples) {
+Java_com_tj_vstplayer_audio_AudioEngineManager_nWriteLivePcmData(JNIEnv *env, jobject thiz, jfloatArray pcmData, jint numSamples, jint channels) {
     if (!gAudioEngine || pcmData == nullptr || numSamples <= 0) return;
 
     jfloat *body = env->GetFloatArrayElements(pcmData, nullptr);
     if (body != nullptr) {
-        gAudioEngine->writeLivePcmData(body, numSamples);
+        gAudioEngine->writeLivePcmData(body, numSamples, channels);
         env->ReleaseFloatArrayElements(pcmData, body, JNI_ABORT);
     }
 }

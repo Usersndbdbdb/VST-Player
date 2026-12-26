@@ -212,7 +212,7 @@ class SystemAudioService : Service() {
                         audioDataFloats[i] = normSample
                         peakInputSample = maxOf(peakInputSample, abs(normSample))
                     }
-                    audioEngineManager.writeLivePcmData(audioDataFloats, readShorts)
+                    audioEngineManager.writeLivePcmData(audioDataFloats, readShorts, 2)
 
                     sampleCounter += readShorts
                     if (sampleCounter >= 48000) {

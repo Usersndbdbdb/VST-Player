@@ -11,6 +11,7 @@ import java.nio.ByteOrder
 import java.security.MessageDigest
 
 data class DspStateParams(
+    val isEqEnabled: Boolean,
     val eqGains: FloatArray,
     val isCompEnabled: Boolean,
     val compThresh: Float,
@@ -18,6 +19,7 @@ data class DspStateParams(
     val compAttack: Float,
     val compRelease: Float,
     val compMakeup: Float,
+    val compWet: Float,
     val isDelayEnabled: Boolean,
     val delayTime: Float,
     val delayFeedback: Float,
@@ -26,21 +28,27 @@ data class DspStateParams(
     val reverbRoom: Float,
     val reverbDamp: Float,
     val reverbWet: Float,
+    val reverbDry: Float,
+    val reverbWidth: Float,
     val isLimiterEnabled: Boolean,
     val limiterCeiling: Float,
-    val limiterThresh: Float
+    val limiterThresh: Float,
+    val limiterRelease: Float,
+    val masterVolume: Float
 ) {
     override fun equals(other: Any?): Boolean {
         if (this === other) return true
         if (javaClass != other?.javaClass) return false
         other as DspStateParams
-        return eqGains.contentEquals(other.eqGains) &&
+        return isEqEnabled == other.isEqEnabled &&
+                eqGains.contentEquals(other.eqGains) &&
                 isCompEnabled == other.isCompEnabled &&
                 compThresh == other.compThresh &&
                 compRatio == other.compRatio &&
                 compAttack == other.compAttack &&
                 compRelease == other.compRelease &&
                 compMakeup == other.compMakeup &&
+                compWet == other.compWet &&
                 isDelayEnabled == other.isDelayEnabled &&
                 delayTime == other.delayTime &&
                 delayFeedback == other.delayFeedback &&
@@ -49,19 +57,25 @@ data class DspStateParams(
                 reverbRoom == other.reverbRoom &&
                 reverbDamp == other.reverbDamp &&
                 reverbWet == other.reverbWet &&
+                reverbDry == other.reverbDry &&
+                reverbWidth == other.reverbWidth &&
                 isLimiterEnabled == other.isLimiterEnabled &&
                 limiterCeiling == other.limiterCeiling &&
-                limiterThresh == other.limiterThresh
+                limiterThresh == other.limiterThresh &&
+                limiterRelease == other.limiterRelease &&
+                masterVolume == other.masterVolume
     }
 
     override fun hashCode(): Int {
-        var result = eqGains.contentHashCode()
+        var result = isEqEnabled.hashCode()
+        result = 31 * result + eqGains.contentHashCode()
         result = 31 * result + isCompEnabled.hashCode()
         result = 31 * result + compThresh.hashCode()
         result = 31 * result + compRatio.hashCode()
         result = 31 * result + compAttack.hashCode()
         result = 31 * result + compRelease.hashCode()
         result = 31 * result + compMakeup.hashCode()
+        result = 31 * result + compWet.hashCode()
         result = 31 * result + isDelayEnabled.hashCode()
         result = 31 * result + delayTime.hashCode()
         result = 31 * result + delayFeedback.hashCode()
@@ -70,9 +84,13 @@ data class DspStateParams(
         result = 31 * result + reverbRoom.hashCode()
         result = 31 * result + reverbDamp.hashCode()
         result = 31 * result + reverbWet.hashCode()
+        result = 31 * result + reverbDry.hashCode()
+        result = 31 * result + reverbWidth.hashCode()
         result = 31 * result + isLimiterEnabled.hashCode()
         result = 31 * result + limiterCeiling.hashCode()
         result = 31 * result + limiterThresh.hashCode()
+        result = 31 * result + limiterRelease.hashCode()
+        result = 31 * result + masterVolume.hashCode()
         return result
     }
 }
@@ -81,7 +99,7 @@ object AudioDspCacheManager {
 
     private const val TAG = "AudioDspCacheManager"
     private const val CACHE_DIR_NAME = "dsp_audio_cache"
-    private const val CACHE_FORMAT_VERSION = "v2_sha256"
+    private const val CACHE_FORMAT_VERSION = "v3_sha256"
 
     fun generateCacheKey(fileUri: Uri, fileSize: Long, dspState: DspStateParams): String {
         return generateCacheKeyString(fileUri.toString(), fileSize, dspState)
@@ -92,12 +110,14 @@ object AudioDspCacheManager {
             append(CACHE_FORMAT_VERSION).append("|")
             append(fileUriStr).append("|")
             append(fileSize).append("|")
+            append("eqEn:").append(dspState.isEqEnabled).append("|g:")
             dspState.eqGains.forEach { append(it).append(",") }
             append("|c:").append(dspState.isCompEnabled).append(",").append(dspState.compThresh).append(",").append(dspState.compRatio)
-            append(",").append(dspState.compAttack).append(",").append(dspState.compRelease).append(",").append(dspState.compMakeup)
+            append(",").append(dspState.compAttack).append(",").append(dspState.compRelease).append(",").append(dspState.compMakeup).append(",").append(dspState.compWet)
             append("|d:").append(dspState.isDelayEnabled).append(",").append(dspState.delayTime).append(",").append(dspState.delayFeedback).append(",").append(dspState.delayWet)
-            append("|r:").append(dspState.isReverbEnabled).append(",").append(dspState.reverbRoom).append(",").append(dspState.reverbDamp).append(",").append(dspState.reverbWet)
-            append("|l:").append(dspState.isLimiterEnabled).append(",").append(dspState.limiterCeiling).append(",").append(dspState.limiterThresh)
+            append("|r:").append(dspState.isReverbEnabled).append(",").append(dspState.reverbRoom).append(",").append(dspState.reverbDamp).append(",").append(dspState.reverbWet).append(",").append(dspState.reverbDry).append(",").append(dspState.reverbWidth)
+            append("|l:").append(dspState.isLimiterEnabled).append(",").append(dspState.limiterCeiling).append(",").append(dspState.limiterThresh).append(",").append(dspState.limiterRelease)
+            append("|vol:").append(dspState.masterVolume)
         }.toString()
 
         return sha256Hex(rawString)

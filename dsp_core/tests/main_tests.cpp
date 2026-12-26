@@ -7,6 +7,7 @@
 #include <chrono>
 #include <cstdlib>
 #include <new>
+#include <thread>
 #include "dsp_core/DspChain.h"
 #include "dsp_core/CompressorEffect.h"
 
@@ -154,7 +155,6 @@ static bool runTestCompressorSweepAndCsv() {
                 float expectedGainDb = dsp_core::CompressorEffect::computeStaticGainDb(inDb, threshDb, ratio, kneeDb);
                 float expectedOutDb = inDb + expectedGainDb + makeupDb;
 
-                // Process steady state
                 int frames = 9600;
                 std::vector<float> buffer(frames * 2, inLinear);
                 chain.process(buffer.data(), frames);
@@ -168,7 +168,6 @@ static bool runTestCompressorSweepAndCsv() {
 
                 float diffDb = std::abs(measuredOutDb - expectedOutDb);
 
-                // Monotonicity Check: Gain reduction must never decrease as input rises
                 bool monotonic = (std::abs(measuredGainReduction) >= std::abs(lastGainReduction) - 1e-3f);
                 lastGainReduction = measuredGainReduction;
 
@@ -207,11 +206,10 @@ static bool runTestLimiterAndTruePeak() {
     chain.params().limiterCeilingDb.store(ceilingDb);
     chain.params().limiterThresholdDb.store(-0.5f);
 
-    // 1. Loud 0 dBFS 1 kHz Sine Wave
     int frames = 9600;
     std::vector<float> sine0dB(frames * 2);
     for (int i = 0; i < frames; ++i) {
-        float sine = std::sin(2.0f * 3.14159265f * 1000.0f * i / sampleRate) * 1.0f; // 0 dBFS
+        float sine = std::sin(2.0f * 3.14159265f * 1000.0f * i / sampleRate) * 1.0f;
         sine0dB[i * 2] = sine;
         sine0dB[i * 2 + 1] = sine;
     }
@@ -224,10 +222,9 @@ static bool runTestLimiterAndTruePeak() {
     std::cout << "   1. Loud 0 dBFS 1kHz Sine: True Peak = " << truePeak0dBFS
               << " dBFS (Ceiling: " << ceilingDb << " dBFS) | THD = " << thdNew << "%\n";
 
-    // 2. Sine Near Nyquist (12 kHz ISP-Prone Sine Wave) at +3 dBFS
     std::vector<float> nyquistSine(frames * 2);
     for (int i = 0; i < frames; ++i) {
-        float sine = std::sin(2.0f * 3.14159265f * 12000.0f * i / sampleRate) * 1.4125f; // +3 dBFS
+        float sine = std::sin(2.0f * 3.14159265f * 12000.0f * i / sampleRate) * 1.4125f;
         nyquistSine[i * 2] = sine;
         nyquistSine[i * 2 + 1] = sine;
     }
@@ -239,7 +236,6 @@ static bool runTestLimiterAndTruePeak() {
     std::cout << "   2. 12kHz Nyquist Sine (+3 dBFS Input): True Peak = " << truePeakNyquistDb
               << " dBFS (Ceiling: " << ceilingDb << " dBFS)\n";
 
-    // 3. Loud Music-Like Transient Noise
     std::vector<float> noiseBuf(frames * 2);
     for (int i = 0; i < frames; ++i) {
         float n = (std::sin(i * 0.1f) + std::cos(i * 0.3f) + std::sin(i * 0.05f)) * 0.8f;
@@ -276,7 +272,6 @@ static bool runTestSpatialAndReverb() {
     chain.params().compEnabled.store(false);
     chain.params().limiterEnabled.store(false);
 
-    // 1. Spatial Identity: width = 1.0, crossfeed = 0.0
     chain.params().spatialEnabled.store(true);
     chain.params().spatialWidth.store(1.0f);
     chain.params().spatialCrossfeed.store(0.0f);
@@ -295,18 +290,16 @@ static bool runTestSpatialAndReverb() {
     std::cout << "   Spatial Width=1, Crossfeed=0 Bit-Exact Identity: " << (bitExact ? "[OK]" : "[FAIL]") << "\n";
     if (!bitExact) return false;
 
-    // 2. Spatial Mono: width = 0.0, crossfeed = 0.0
     chain.params().spatialWidth.store(0.0f);
 
-    // Warm up smoothers to steady state 0.0 (10,000 frames = 208 ms)
     std::vector<float> dummy(20000, 0.5f);
     chain.process(dummy.data(), 10000);
 
     std::vector<float> bufferMono = {0.6f, -0.2f, 0.4f, 0.8f};
     chain.process(bufferMono.data(), 2);
 
-    float expectedMono0 = (0.6f + -0.2f) * 0.5f; // 0.2
-    float expectedMono1 = (0.4f + 0.8f) * 0.5f;  // 0.6
+    float expectedMono0 = (0.6f + -0.2f) * 0.5f;
+    float expectedMono1 = (0.4f + 0.8f) * 0.5f;
 
     bool isMono = (std::abs(bufferMono[0] - expectedMono0) < 1e-4f) &&
                   (std::abs(bufferMono[1] - expectedMono0) < 1e-4f) &&
@@ -316,7 +309,6 @@ static bool runTestSpatialAndReverb() {
     std::cout << "   Spatial Width=0 Pure Mono Check: " << (isMono ? "[OK]" : "[FAIL]") << "\n";
     if (!isMono) return false;
 
-    // 3. Reverb Impulse Response Decay Below -60 dBFS
     chain.params().spatialEnabled.store(false);
     chain.params().reverbEnabled.store(true);
     chain.params().reverbRoomSize.store(0.8f);
@@ -432,60 +424,92 @@ static bool runTestBenchmarkPhone() {
     return true;
 }
 
-static bool runTestSpscRingBuffer() {
-    std::cout << "\n[TEST A6] SPSC Ring Buffer: Test wraparound, overflow, underflow & stereo alignment... ";
-    constexpr size_t CAPACITY_FRAMES = 1000;
+static bool runTestSpscRingBufferConcurrent() {
+    std::cout << "\n[TEST A6] SPSC Ring Buffer: Concurrent Producer/Consumer Stress Test... ";
+    constexpr size_t CAPACITY_FRAMES = 2048;
     std::vector<float> ringBuf(CAPACITY_FRAMES * 2, 0.0f);
 
     std::atomic<size_t> writeFrame{0};
     std::atomic<size_t> readFrame{0};
+    std::atomic<bool> producerDone{false};
 
-    // Test 1: Fill buffer with 500 stereo frames
-    std::vector<float> writePcm(500 * 2);
-    for (size_t i = 0; i < 500; ++i) {
-        writePcm[i * 2] = static_cast<float>(i + 1);
-        writePcm[i * 2 + 1] = -static_cast<float>(i + 1);
-    }
+    constexpr size_t TOTAL_FRAMES_TO_TEST = 50000;
+    std::vector<float> receivedFrames;
+    receivedFrames.reserve(TOTAL_FRAMES_TO_TEST * 2);
 
-    size_t wFr = writeFrame.load(std::memory_order_relaxed);
-    size_t rFr = readFrame.load(std::memory_order_acquire);
-    size_t availRead = (wFr + CAPACITY_FRAMES - rFr) % CAPACITY_FRAMES;
-    size_t availWrite = CAPACITY_FRAMES - 1 - availRead;
+    std::thread producer([&]() {
+        size_t framesSent = 0;
+        while (framesSent < TOTAL_FRAMES_TO_TEST) {
+            size_t chunkSize = std::min<size_t>(128, TOTAL_FRAMES_TO_TEST - framesSent);
+            std::vector<float> chunk(chunkSize * 2);
 
-    size_t framesAccepted = std::min<size_t>(500, availWrite);
-    for (size_t f = 0; f < framesAccepted; ++f) {
-        size_t idx = ((wFr + f) % CAPACITY_FRAMES) * 2;
-        ringBuf[idx] = writePcm[f * 2];
-        ringBuf[idx + 1] = writePcm[f * 2 + 1];
-    }
-    writeFrame.store((wFr + framesAccepted) % CAPACITY_FRAMES, std::memory_order_release);
+            for (size_t f = 0; f < chunkSize; ++f) {
+                float val = static_cast<float>(framesSent + f + 1);
+                chunk[f * 2] = val;
+                chunk[f * 2 + 1] = -val;
+            }
 
-    // Test 2: Read back 500 frames and verify bit-exact stereo alignment
-    wFr = writeFrame.load(std::memory_order_acquire);
-    rFr = readFrame.load(std::memory_order_relaxed);
-    availRead = (wFr + CAPACITY_FRAMES - rFr) % CAPACITY_FRAMES;
+            size_t wFr = writeFrame.load(std::memory_order_relaxed);
+            size_t rFr = readFrame.load(std::memory_order_acquire);
+            size_t availRead = (wFr + CAPACITY_FRAMES - rFr) % CAPACITY_FRAMES;
+            size_t availWrite = CAPACITY_FRAMES - 1 - availRead;
 
-    if (availRead != 500) {
-        std::cout << "FAILED! Expected 500 available read frames, got " << availRead << "\n";
+            size_t toWrite = std::min(chunkSize, availWrite);
+            if (toWrite > 0) {
+                for (size_t f = 0; f < toWrite; ++f) {
+                    size_t idx = ((wFr + f) % CAPACITY_FRAMES) * 2;
+                    ringBuf[idx] = chunk[f * 2];
+                    ringBuf[idx + 1] = chunk[f * 2 + 1];
+                }
+                writeFrame.store((wFr + toWrite) % CAPACITY_FRAMES, std::memory_order_release);
+                framesSent += toWrite;
+            } else {
+                std::this_thread::yield();
+            }
+        }
+        producerDone.store(true, std::memory_order_release);
+    });
+
+    std::thread consumer([&]() {
+        while (!producerDone.load(std::memory_order_acquire) || writeFrame.load(std::memory_order_relaxed) != readFrame.load(std::memory_order_relaxed)) {
+            size_t wFr = writeFrame.load(std::memory_order_acquire);
+            size_t rFr = readFrame.load(std::memory_order_relaxed);
+            size_t availRead = (wFr + CAPACITY_FRAMES - rFr) % CAPACITY_FRAMES;
+
+            if (availRead > 0) {
+                size_t toRead = std::min<size_t>(64, availRead);
+                for (size_t f = 0; f < toRead; ++f) {
+                    size_t idx = ((rFr + f) % CAPACITY_FRAMES) * 2;
+                    receivedFrames.push_back(ringBuf[idx]);
+                    receivedFrames.push_back(ringBuf[idx + 1]);
+                }
+                readFrame.store((rFr + toRead) % CAPACITY_FRAMES, std::memory_order_release);
+            } else {
+                std::this_thread::yield();
+            }
+        }
+    });
+
+    producer.join();
+    consumer.join();
+
+    size_t totalReceived = receivedFrames.size() / 2;
+    if (totalReceived != TOTAL_FRAMES_TO_TEST) {
+        std::cout << "FAILED! Expected " << TOTAL_FRAMES_TO_TEST << " frames, got " << totalReceived << "\n";
         return false;
     }
 
-    std::vector<float> readPcm(500 * 2, 0.0f);
-    for (size_t f = 0; f < availRead; ++f) {
-        size_t idx = ((rFr + f) % CAPACITY_FRAMES) * 2;
-        readPcm[f * 2] = ringBuf[idx];
-        readPcm[f * 2 + 1] = ringBuf[idx + 1];
-    }
-    readFrame.store((rFr + availRead) % CAPACITY_FRAMES, std::memory_order_release);
+    for (size_t i = 0; i < TOTAL_FRAMES_TO_TEST; ++i) {
+        float expectedL = static_cast<float>(i + 1);
+        float expectedR = -expectedL;
 
-    for (size_t i = 0; i < 500; ++i) {
-        if (readPcm[i * 2] != static_cast<float>(i + 1) || readPcm[i * 2 + 1] != -static_cast<float>(i + 1)) {
-            std::cout << "FAILED! Stereo frame alignment mismatch at index " << i << "\n";
+        if (receivedFrames[i * 2] != expectedL || receivedFrames[i * 2 + 1] != expectedR) {
+            std::cout << "FAILED! Mismatch at frame " << i << ": Got L=" << receivedFrames[i * 2] << " R=" << receivedFrames[i * 2 + 1] << " Exp L=" << expectedL << "\n";
             return false;
         }
     }
 
-    std::cout << "PASSED\n";
+    std::cout << "PASSED (50,000 frames verified under multithreaded concurrency)\n";
     return true;
 }
 
@@ -498,7 +522,7 @@ int main() {
     pass &= runTestCompressorSweepAndCsv();
     pass &= runTestLimiterAndTruePeak();
     pass &= runTestSpatialAndReverb();
-    pass &= runTestSpscRingBuffer();
+    pass &= runTestSpscRingBufferConcurrent();
     pass &= runTestBenchmarkPhone();
 
     std::cout << "\n=============================================\n";

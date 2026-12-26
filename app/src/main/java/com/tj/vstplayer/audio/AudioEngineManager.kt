@@ -52,8 +52,8 @@ class AudioEngineManager {
         if (isLibraryLoaded) nSetLiveStreamingEnabled(enabled)
     }
 
-    fun writeLivePcmData(pcmData: FloatArray, numSamples: Int) {
-        if (isLibraryLoaded) nWriteLivePcmData(pcmData, numSamples)
+    fun writeLivePcmData(pcmData: FloatArray, numSamples: Int, channels: Int = 2) {
+        if (isLibraryLoaded) nWriteLivePcmData(pcmData, numSamples, channels)
     }
 
     fun getOutputPeakDb(): Float {
@@ -189,7 +189,7 @@ class AudioEngineManager {
     private external fun nStop(): Boolean
     private external fun nTeardown()
     private external fun nSetLiveStreamingEnabled(enabled: Boolean)
-    private external fun nWriteLivePcmData(pcmData: FloatArray, numSamples: Int)
+    private external fun nWriteLivePcmData(pcmData: FloatArray, numSamples: Int, channels: Int)
     private external fun nGetOutputPeakDb(): Float
     private external fun nSetDeviceId(deviceId: Int): Boolean
     private external fun nIsRunning(): Boolean

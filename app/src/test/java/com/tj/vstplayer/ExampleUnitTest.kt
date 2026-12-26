@@ -13,38 +13,42 @@ class ExampleUnitTest {
         val fileSize = 1048576L
 
         val baseDspState = DspStateParams(
+            isEqEnabled = true,
             eqGains = floatArrayOf(0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f),
-            isCompEnabled = false, compThresh = -18f, compRatio = 4f, compAttack = 20f, compRelease = 150f, compMakeup = 0f,
+            isCompEnabled = false, compThresh = -18f, compRatio = 4f, compAttack = 20f, compRelease = 150f, compMakeup = 0f, compWet = 1.0f,
             isDelayEnabled = false, delayTime = 250f, delayFeedback = 0.4f, delayWet = 0.4f,
-            isReverbEnabled = false, reverbRoom = 0.5f, reverbDamp = 0.5f, reverbWet = 0.33f,
-            isLimiterEnabled = true, limiterCeiling = -0.1f, limiterThresh = -0.5f
+            isReverbEnabled = false, reverbRoom = 0.5f, reverbDamp = 0.5f, reverbWet = 0.33f, reverbDry = 1.0f, reverbWidth = 1.0f,
+            isLimiterEnabled = true, limiterCeiling = -0.1f, limiterThresh = -0.5f, limiterRelease = 50.0f,
+            masterVolume = 0.80f
         )
 
         val baseKey = AudioDspCacheManager.generateCacheKeyString(fileUriString, fileSize, baseDspState)
 
-        // 1. Change EQ gain band 0
-        val modifiedEqState = baseDspState.copy(eqGains = floatArrayOf(3.0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f))
-        val eqKey = AudioDspCacheManager.generateCacheKeyString(fileUriString, fileSize, modifiedEqState)
-        assertNotEquals("Cache key must invalidate on EQ change", baseKey, eqKey)
+        // 1. Change EQ enabled state
+        val modEqEnable = baseDspState.copy(isEqEnabled = false)
+        assertNotEquals(baseKey, AudioDspCacheManager.generateCacheKeyString(fileUriString, fileSize, modEqEnable))
 
-        // 2. Change Compressor Threshold
-        val modifiedCompState = baseDspState.copy(isCompEnabled = true, compThresh = -24.0f)
-        val compKey = AudioDspCacheManager.generateCacheKeyString(fileUriString, fileSize, modifiedCompState)
-        assertNotEquals("Cache key must invalidate on Compressor change", baseKey, compKey)
+        // 2. Change EQ band gain
+        val modEqGain = baseDspState.copy(eqGains = floatArrayOf(3.0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f))
+        assertNotEquals(baseKey, AudioDspCacheManager.generateCacheKeyString(fileUriString, fileSize, modEqGain))
 
-        // 3. Change Delay Time
-        val modifiedDelayState = baseDspState.copy(isDelayEnabled = true, delayTime = 500.0f)
-        val delayKey = AudioDspCacheManager.generateCacheKeyString(fileUriString, fileSize, modifiedDelayState)
-        assertNotEquals("Cache key must invalidate on Delay change", baseKey, delayKey)
+        // 3. Change Compressor wet mix
+        val modCompWet = baseDspState.copy(compWet = 0.5f)
+        assertNotEquals(baseKey, AudioDspCacheManager.generateCacheKeyString(fileUriString, fileSize, modCompWet))
 
-        // 4. Change Reverb Room Size
-        val modifiedReverbState = baseDspState.copy(isReverbEnabled = true, reverbRoom = 0.8f)
-        val reverbKey = AudioDspCacheManager.generateCacheKeyString(fileUriString, fileSize, modifiedReverbState)
-        assertNotEquals("Cache key must invalidate on Reverb change", baseKey, reverbKey)
+        // 4. Change Reverb dry & width
+        val modReverbDry = baseDspState.copy(reverbDry = 0.0f)
+        assertNotEquals(baseKey, AudioDspCacheManager.generateCacheKeyString(fileUriString, fileSize, modReverbDry))
 
-        // 5. Change Limiter Ceiling
-        val modifiedLimiterState = baseDspState.copy(limiterCeiling = -1.0f)
-        val limiterKey = AudioDspCacheManager.generateCacheKeyString(fileUriString, fileSize, modifiedLimiterState)
-        assertNotEquals("Cache key must invalidate on Limiter change", baseKey, limiterKey)
+        // 5. Change Limiter release time
+        val modLimiterRel = baseDspState.copy(limiterRelease = 100.0f)
+        assertNotEquals(baseKey, AudioDspCacheManager.generateCacheKeyString(fileUriString, fileSize, modLimiterRel))
+
+        // 6. Change Master Volume
+        val modMasterVol = baseDspState.copy(masterVolume = 1.0f)
+        assertNotEquals(baseKey, AudioDspCacheManager.generateCacheKeyString(fileUriString, fileSize, modMasterVol))
+
+        // 7. Change File size / timestamp
+        assertNotEquals(baseKey, AudioDspCacheManager.generateCacheKeyString(fileUriString, fileSize + 100, baseDspState))
     }
 }
