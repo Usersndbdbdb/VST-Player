@@ -13,3 +13,17 @@
 .externalNativeBuild
 .cxx
 local.properties
+
+*.o
+*.so
+*.a
+*.ninja_deps
+*.ninja_log
+dsp_core/build/
+dsp_core/build_arm64/
+dsp_core/build_x86_64/
+vstfx/build_arm64/
+vstfx/build_x86_64/
+dsp_cli
+dsp_tests
+vstfx_sim

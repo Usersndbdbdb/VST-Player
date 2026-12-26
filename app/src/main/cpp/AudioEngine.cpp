@@ -2,7 +2,6 @@
 #include <algorithm>
 
 AudioEngine::AudioEngine() {
-    mLiveRingBuffer.assign(LIVE_BUFFER_CAPACITY_FLOATS, 0.0f);
 }
 
 AudioEngine::~AudioEngine() {
@@ -55,25 +54,20 @@ void AudioEngine::setLiveStreamingEnabled(bool enabled) {
     mIsLiveStreaming.store(enabled, std::memory_order_release);
     if (!enabled) {
         std::lock_guard<std::mutex> lock(mWriterMutex);
-        mLiveReadFrame.store(0, std::memory_order_release);
-        mLiveWriteFrame.store(0, std::memory_order_release);
-        mLeftoverChannelCount = 0;
-        std::fill(std::begin(mLeftoverChannelBuffer), std::end(mLeftoverChannelBuffer), 0.0f);
+        mPcmConverter.reset();
+        mRingBuffer.resetProducerWriteIndex();
     }
 }
 
 size_t AudioEngine::getLiveRingBufferOccupancy() const {
-    size_t writeFrame = mLiveWriteFrame.load(std::memory_order_relaxed);
-    size_t readFrame = mLiveReadFrame.load(std::memory_order_relaxed);
-    return (writeFrame + LIVE_BUFFER_CAPACITY_FRAMES - readFrame) % LIVE_BUFFER_CAPACITY_FRAMES;
+    return mRingBuffer.getOccupancyFrames();
 }
 
 void AudioEngine::writeLivePcmData(const float *pcmData, int32_t numSamples, int32_t channels) {
     if (!mIsLiveStreaming.load(std::memory_order_acquire) || pcmData == nullptr || numSamples <= 0) return;
 
-    int inChannels = (channels <= 1) ? 1 : ((channels > static_cast<int32_t>(MAX_CHANNELS)) ? static_cast<int32_t>(MAX_CHANNELS) : channels);
-    if (inChannels == 3 || inChannels == 5 || inChannels == 7) {
-        LOGW("Unsupported channel layout count: %d. Rejecting write.", inChannels);
+    if (!dsp_core::PcmChannelConverter::isSupportedChannelCount(channels)) {
+        LOGW("Unsupported channel layout count: %d. Rejecting write.", channels);
         return;
     }
 
@@ -81,86 +75,27 @@ void AudioEngine::writeLivePcmData(const float *pcmData, int32_t numSamples, int
     if (!mIsLiveStreaming.load(std::memory_order_acquire)) return;
 
     size_t inSampleIdx = 0;
-    size_t subchunkFloatIdx = 0;
-
-    auto flushSubchunk = [&]() {
-        size_t framesToWrite = subchunkFloatIdx / 2;
-        if (framesToWrite == 0) return;
-
-        size_t writeFrame = mLiveWriteFrame.load(std::memory_order_relaxed);
-        size_t readFrame = mLiveReadFrame.load(std::memory_order_acquire);
-
-        size_t availableReadFrames = (writeFrame + LIVE_BUFFER_CAPACITY_FRAMES - readFrame) % LIVE_BUFFER_CAPACITY_FRAMES;
-        size_t availableWriteFrames = LIVE_BUFFER_CAPACITY_FRAMES - 1 - availableReadFrames;
-
-        size_t framesAccepted = std::min(framesToWrite, availableWriteFrames);
-        if (framesAccepted < framesToWrite) {
-            mOverflowCount.fetch_add(framesToWrite - framesAccepted, std::memory_order_relaxed);
-        }
-
-        for (size_t f = 0; f < framesAccepted; ++f) {
-            size_t bufIdx = ((writeFrame + f) % LIVE_BUFFER_CAPACITY_FRAMES) * 2;
-            mLiveRingBuffer[bufIdx] = mSubchunkStereoBuffer[f * 2];
-            mLiveRingBuffer[bufIdx + 1] = mSubchunkStereoBuffer[f * 2 + 1];
-        }
-
-        mLiveWriteFrame.store((writeFrame + framesAccepted) % LIVE_BUFFER_CAPACITY_FRAMES, std::memory_order_release);
-        subchunkFloatIdx = 0;
-    };
-
     while (inSampleIdx < static_cast<size_t>(numSamples)) {
-        float frame[MAX_CHANNELS]{0.0f};
-        size_t samplesInFrame = 0;
+        size_t samplesRemaining = static_cast<size_t>(numSamples) - inSampleIdx;
+        size_t maxStereoFramesOutput = SUBCHUNK_STEREO_FLOATS / 2;
 
-        if (mLeftoverChannelCount > 0) {
-            for (size_t k = 0; k < mLeftoverChannelCount; ++k) {
-                frame[k] = mLeftoverChannelBuffer[k];
-            }
-            samplesInFrame = mLeftoverChannelCount;
-            mLeftoverChannelCount = 0;
+        size_t framesConverted = mPcmConverter.convertToStereoFrames(
+            pcmData + inSampleIdx,
+            samplesRemaining,
+            channels,
+            mSubchunkStereoBuffer,
+            maxStereoFramesOutput
+        );
+
+        if (framesConverted > 0) {
+            mRingBuffer.writeStereoFrames(mSubchunkStereoBuffer, framesConverted);
         }
 
-        while (samplesInFrame < static_cast<size_t>(inChannels) && inSampleIdx < static_cast<size_t>(numSamples)) {
-            frame[samplesInFrame++] = pcmData[inSampleIdx++];
+        size_t samplesProcessed = (channels == 1) ? framesConverted : (framesConverted * static_cast<size_t>(channels));
+        if (samplesProcessed == 0) {
+            break; // Leftover incomplete frame buffered inside mPcmConverter
         }
-
-        if (samplesInFrame < static_cast<size_t>(inChannels)) {
-            for (size_t k = 0; k < samplesInFrame; ++k) {
-                mLeftoverChannelBuffer[k] = frame[k];
-            }
-            mLeftoverChannelCount = samplesInFrame;
-            break;
-        }
-
-        float outL = 0.0f;
-        float outR = 0.0f;
-
-        if (inChannels == 1) { // Mono
-            outL = frame[0];
-            outR = frame[0];
-        } else if (inChannels == 2) { // Stereo
-            outL = frame[0];
-            outR = frame[1];
-        } else if (inChannels == 6) { // 5.1 Surround (L, R, C, LFE, Ls, Rs)
-            float l = frame[0], r = frame[1], c = frame[2], lfe = frame[3], ls = frame[4], rs = frame[5];
-            outL = 0.343f * (l + 0.7071f * c + 0.7071f * ls + 0.5f * lfe);
-            outR = 0.343f * (r + 0.7071f * c + 0.7071f * rs + 0.5f * lfe);
-        } else if (inChannels == 8) { // 7.1 Surround (L, R, C, LFE, Ls, Rs, Rls, Rrs)
-            float l = frame[0], r = frame[1], c = frame[2], lfe = frame[3], ls = frame[4], rs = frame[5], rls = frame[6], rrs = frame[7];
-            outL = 0.292f * (l + 0.7071f * c + 0.7071f * ls + 0.5f * rls + 0.5f * lfe);
-            outR = 0.292f * (r + 0.7071f * c + 0.7071f * rs + 0.5f * rrs + 0.5f * lfe);
-        }
-
-        mSubchunkStereoBuffer[subchunkFloatIdx++] = outL;
-        mSubchunkStereoBuffer[subchunkFloatIdx++] = outR;
-
-        if (subchunkFloatIdx >= SUBCHUNK_STEREO_FLOATS) {
-            flushSubchunk();
-        }
-    }
-
-    if (subchunkFloatIdx > 0) {
-        flushSubchunk();
+        inSampleIdx += samplesProcessed;
     }
 }
 
@@ -369,7 +304,7 @@ void AudioEngine::setMasterVolume(float volume) {
 
 void AudioEngine::loadAudioBuffer(const float *sampleData, int32_t totalSamples, int32_t channels, int32_t sampleRate) {
     std::lock_guard<std::mutex> lock(mBufferMutex);
-    mIsLiveStreaming.store(false);
+    mIsLiveStreaming.store(false, std::memory_order_release);
     mIsAudioPlaying.store(false);
     mPlaybackIndex.store(0);
     mBufferChannels.store(channels);
@@ -381,7 +316,7 @@ void AudioEngine::loadAudioBuffer(const float *sampleData, int32_t totalSamples,
 
 void AudioEngine::playAudio() {
     if (!mAudioBuffer.empty()) {
-        mIsLiveStreaming.store(false);
+        mIsLiveStreaming.store(false, std::memory_order_release);
         mIsAudioPlaying.store(true);
     }
 }
@@ -425,7 +360,7 @@ oboe::DataCallbackResult AudioEngine::onAudioReady(
 
     auto *outputBuffer = static_cast<float *>(audioData);
     bool audioPlaying = mIsAudioPlaying.load();
-    bool isLiveStreaming = mIsLiveStreaming.load();
+    bool isLiveStreaming = mIsLiveStreaming.load(std::memory_order_acquire);
 
     size_t currentPlaybackIdx = mPlaybackIndex.load();
     size_t bufferSize = mAudioBuffer.size();
@@ -433,30 +368,17 @@ oboe::DataCallbackResult AudioEngine::onAudioReady(
     bool looping = mIsLooping.load();
     float wavVol = mTrackVol.load();
 
-    size_t liveReadFrame = mLiveReadFrame.load(std::memory_order_relaxed);
-    size_t liveWriteFrame = mLiveWriteFrame.load(std::memory_order_acquire);
-
-    size_t availableReadFrames = (liveWriteFrame + LIVE_BUFFER_CAPACITY_FRAMES - liveReadFrame) % LIVE_BUFFER_CAPACITY_FRAMES;
-    size_t framesToRead = std::min(static_cast<size_t>(numFrames), availableReadFrames);
-
-    if (isLiveStreaming && framesToRead < static_cast<size_t>(numFrames)) {
-        mUnderflowCount.fetch_add(numFrames - framesToRead, std::memory_order_relaxed);
+    if (isLiveStreaming) {
+        mRingBuffer.readStereoFrames(outputBuffer, numFrames);
+    } else {
+        std::fill(outputBuffer, outputBuffer + numFrames * 2, 0.0f);
     }
 
-    for (int i = 0; i < numFrames; ++i) {
-        float liveLeft = 0.0f;
-        float liveRight = 0.0f;
+    if (audioPlaying && bufferSize > 0 && currentPlaybackIdx < bufferSize) {
+        for (int i = 0; i < numFrames; ++i) {
+            float wavLeft = 0.0f;
+            float wavRight = 0.0f;
 
-        if (isLiveStreaming && static_cast<size_t>(i) < framesToRead) {
-            size_t bufIdx = ((liveReadFrame + i) % LIVE_BUFFER_CAPACITY_FRAMES) * 2;
-            liveLeft = mLiveRingBuffer[bufIdx];
-            liveRight = mLiveRingBuffer[bufIdx + 1];
-        }
-
-        float wavLeft = 0.0f;
-        float wavRight = 0.0f;
-
-        if (audioPlaying && bufferSize > 0 && currentPlaybackIdx < bufferSize) {
             if (bufferChannels == 1) {
                 wavLeft = mAudioBuffer[currentPlaybackIdx] * wavVol;
                 wavRight = wavLeft;
@@ -467,6 +389,9 @@ oboe::DataCallbackResult AudioEngine::onAudioReady(
                 currentPlaybackIdx += 2;
             }
 
+            outputBuffer[i * 2] += wavLeft;
+            outputBuffer[i * 2 + 1] += wavRight;
+
             if (currentPlaybackIdx >= bufferSize) {
                 if (looping) {
                     currentPlaybackIdx = 0;
@@ -474,16 +399,10 @@ oboe::DataCallbackResult AudioEngine::onAudioReady(
                     audioPlaying = false;
                     currentPlaybackIdx = 0;
                     mIsAudioPlaying.store(false);
+                    break;
                 }
             }
         }
-
-        outputBuffer[i * 2] = liveLeft + wavLeft;
-        outputBuffer[i * 2 + 1] = liveRight + wavRight;
-    }
-
-    if (isLiveStreaming && framesToRead > 0) {
-        mLiveReadFrame.store((liveReadFrame + framesToRead) % LIVE_BUFFER_CAPACITY_FRAMES, std::memory_order_release);
     }
 
     mPlaybackIndex.store(currentPlaybackIdx);

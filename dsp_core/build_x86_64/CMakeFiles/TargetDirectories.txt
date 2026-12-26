@@ -1,5 +1,0 @@
-D:/VSTPlayer/dsp_core/build_x86_64/CMakeFiles/dsp_core.dir
-D:/VSTPlayer/dsp_core/build_x86_64/CMakeFiles/dsp_cli.dir
-D:/VSTPlayer/dsp_core/build_x86_64/CMakeFiles/dsp_tests.dir
-D:/VSTPlayer/dsp_core/build_x86_64/CMakeFiles/edit_cache.dir
-D:/VSTPlayer/dsp_core/build_x86_64/CMakeFiles/rebuild_cache.dir

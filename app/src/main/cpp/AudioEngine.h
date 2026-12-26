@@ -10,6 +10,8 @@
 #include <android/log.h>
 
 #include "dsp_core/DspChain.h"
+#include "dsp_core/SpscRingBuffer.h"
+#include "dsp_core/PcmChannelConverter.h"
 
 #define LOG_TAG "AudioEngine"
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO, LOG_TAG, __VA_ARGS__)
@@ -32,8 +34,8 @@ public:
     void writeLivePcmData(const float *pcmData, int32_t numSamples, int32_t channels = 2);
     float getOutputPeakDb();
     size_t getLiveRingBufferOccupancy() const;
-    uint64_t getOverflowCount() const { return mOverflowCount.load(); }
-    uint64_t getUnderflowCount() const { return mUnderflowCount.load(); }
+    uint64_t getOverflowCount() const { return mRingBuffer.getOverflowCount(); }
+    uint64_t getUnderflowCount() const { return mRingBuffer.getUnderflowCount(); }
 
     // Audio Output Device Routing
     bool setDeviceId(int32_t deviceId);
@@ -131,21 +133,11 @@ private:
     std::atomic<int32_t> mDeviceId{oboe::kUnspecified};
 
     // SPSC Bounded Stereo Frame Ring Buffer (192,000 stereo frames = 384,000 floats = 4s @ 48kHz)
-    static constexpr size_t LIVE_BUFFER_CAPACITY_FRAMES = 192000;
-    static constexpr size_t LIVE_BUFFER_CAPACITY_FLOATS = LIVE_BUFFER_CAPACITY_FRAMES * 2;
+    dsp_core::SpscRingBuffer<192000> mRingBuffer;
+    dsp_core::PcmChannelConverter mPcmConverter;
 
-    std::vector<float> mLiveRingBuffer;
-    std::atomic<size_t> mLiveReadFrame{0};
-    std::atomic<size_t> mLiveWriteFrame{0};
-    std::atomic<uint64_t> mOverflowCount{0};
-    std::atomic<uint64_t> mUnderflowCount{0};
     std::atomic<bool> mIsLiveStreaming{false};
     std::atomic<float> mOutputPeak{0.0f};
-
-    // Multichannel Frame Leftover Buffer (up to 8 channels: 7.1 surround)
-    static constexpr size_t MAX_CHANNELS = 8;
-    float mLeftoverChannelBuffer[MAX_CHANNELS]{};
-    size_t mLeftoverChannelCount{0};
 
     // Preallocated Subchunk Conversion Storage (4096 floats = 2048 stereo frames)
     static constexpr size_t SUBCHUNK_STEREO_FLOATS = 4096;

@@ -1,4 +1,0 @@
-D:/VSTPlayer/vstfx/build_arm64/CMakeFiles/vstfx.dir
-D:/VSTPlayer/vstfx/build_arm64/CMakeFiles/vstfx_sim.dir
-D:/VSTPlayer/vstfx/build_arm64/CMakeFiles/edit_cache.dir
-D:/VSTPlayer/vstfx/build_arm64/CMakeFiles/rebuild_cache.dir
