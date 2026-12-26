@@ -1,0 +1,7 @@
+# ninja log v5
+22	735	8177217562804332	CMakeFiles/dsp_tests.dir/tests/main_tests.cpp.o	c29f64df2e131045
+0	757	8177217563036411	CMakeFiles/dsp_core.dir/src/DspChain.cpp.o	848f9eec5f80e289
+10	823	8177217563697158	CMakeFiles/dsp_cli.dir/cli/main_cli.cpp.o	377b9b695104359b
+757	882	8177217564185149	libdsp_core.a	d66d5c0bd058775e
+882	998	8177217565471589	dsp_cli	e34d387593f7ea72
+889	1000	8177217565471589	dsp_tests	4c9155f9c13c43cc

@@ -1,0 +1,9 @@
+{
+    global:
+        AELI;
+        vstfx_create_effect;
+        vstfx_release_effect;
+        vstfx_lib_get_descriptor;
+    local:
+        *;
+};
