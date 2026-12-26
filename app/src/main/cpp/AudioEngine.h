@@ -146,6 +146,10 @@ private:
     float mLeftoverSample{0.0f};
     bool mHasLeftoverSample{false};
 
+    // Preallocated Write Conversion Storage (Zero-Allocation on Audio Writer Thread)
+    static constexpr size_t TEMP_WRITE_CAPACITY = 16384;
+    std::vector<float> mPreallocatedWriteBuffer;
+
     std::atomic<float> mTrackVol{1.0f};
 
     // Standalone C++17 dsp_core Module

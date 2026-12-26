@@ -176,7 +176,7 @@ class AudioStreamDecoder(private val context: Context) {
                                     audioFloats[k] = audioShorts[k] / 32768.0f
                                 }
 
-                                audioEngineManager.writeLivePcmData(audioFloats, chunkLen)
+                                audioEngineManager.writeLivePcmData(audioFloats, chunkLen, track.channels)
                                 shortIdx += chunkLen
 
                                 val numFramesChunk = chunkLen / track.channels

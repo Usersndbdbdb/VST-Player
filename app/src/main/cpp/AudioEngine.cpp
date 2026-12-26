@@ -3,6 +3,7 @@
 
 AudioEngine::AudioEngine() {
     mLiveRingBuffer.assign(LIVE_BUFFER_CAPACITY_FLOATS, 0.0f);
+    mPreallocatedWriteBuffer.assign(TEMP_WRITE_CAPACITY, 0.0f);
 }
 
 AudioEngine::~AudioEngine() {
@@ -75,29 +76,27 @@ void AudioEngine::writeLivePcmData(const float *pcmData, int32_t numSamples, int
 
     mIsWritingLivePcm.store(true, std::memory_order_relaxed);
 
-    std::vector<float> tempStereo;
-    tempStereo.reserve(numSamples * 2 + 2);
-
-    int inChannels = (channels <= 1) ? 1 : 2;
+    int inChannels = (channels <= 1) ? 1 : ((channels == 2) ? 2 : channels);
+    size_t writeIdx = 0;
 
     if (inChannels == 1) {
-        for (int i = 0; i < numSamples; ++i) {
+        for (int i = 0; i < numSamples && writeIdx + 1 < TEMP_WRITE_CAPACITY; ++i) {
             float s = pcmData[i];
-            tempStereo.push_back(s);
-            tempStereo.push_back(s);
+            mPreallocatedWriteBuffer[writeIdx++] = s;
+            mPreallocatedWriteBuffer[writeIdx++] = s;
         }
-    } else {
+    } else if (inChannels == 2) {
         int idx = 0;
-        if (mHasLeftoverSample && numSamples > 0) {
-            tempStereo.push_back(mLeftoverSample);
-            tempStereo.push_back(pcmData[0]);
+        if (mHasLeftoverSample && numSamples > 0 && writeIdx + 1 < TEMP_WRITE_CAPACITY) {
+            mPreallocatedWriteBuffer[writeIdx++] = mLeftoverSample;
+            mPreallocatedWriteBuffer[writeIdx++] = pcmData[0];
             idx = 1;
             mHasLeftoverSample = false;
         }
 
-        while (idx + 1 < numSamples) {
-            tempStereo.push_back(pcmData[idx]);
-            tempStereo.push_back(pcmData[idx + 1]);
+        while (idx + 1 < numSamples && writeIdx + 1 < TEMP_WRITE_CAPACITY) {
+            mPreallocatedWriteBuffer[writeIdx++] = pcmData[idx];
+            mPreallocatedWriteBuffer[writeIdx++] = pcmData[idx + 1];
             idx += 2;
         }
 
@@ -105,9 +104,22 @@ void AudioEngine::writeLivePcmData(const float *pcmData, int32_t numSamples, int
             mLeftoverSample = pcmData[idx];
             mHasLeftoverSample = true;
         }
+    } else {
+        int idx = 0;
+        while (idx + inChannels <= numSamples && writeIdx + 1 < TEMP_WRITE_CAPACITY) {
+            float l = pcmData[idx];
+            float r = pcmData[idx + 1];
+            float c = (inChannels > 2) ? pcmData[idx + 2] : 0.0f;
+            float ls = (inChannels > 4) ? pcmData[idx + 4] : 0.0f;
+            float rs = (inChannels > 5) ? pcmData[idx + 5] : 0.0f;
+
+            mPreallocatedWriteBuffer[writeIdx++] = l + 0.7071f * c + 0.7071f * ls;
+            mPreallocatedWriteBuffer[writeIdx++] = r + 0.7071f * c + 0.7071f * rs;
+            idx += inChannels;
+        }
     }
 
-    size_t framesToWrite = tempStereo.size() / 2;
+    size_t framesToWrite = writeIdx / 2;
     if (framesToWrite > 0) {
         size_t writeFrame = mLiveWriteFrame.load(std::memory_order_relaxed);
         size_t readFrame = mLiveReadFrame.load(std::memory_order_acquire);
@@ -122,8 +134,8 @@ void AudioEngine::writeLivePcmData(const float *pcmData, int32_t numSamples, int
 
         for (size_t f = 0; f < framesAccepted; ++f) {
             size_t bufIdx = ((writeFrame + f) % LIVE_BUFFER_CAPACITY_FRAMES) * 2;
-            mLiveRingBuffer[bufIdx] = tempStereo[f * 2];
-            mLiveRingBuffer[bufIdx + 1] = tempStereo[f * 2 + 1];
+            mLiveRingBuffer[bufIdx] = mPreallocatedWriteBuffer[f * 2];
+            mLiveRingBuffer[bufIdx + 1] = mPreallocatedWriteBuffer[f * 2 + 1];
         }
 
         mLiveWriteFrame.store((writeFrame + framesAccepted) % LIVE_BUFFER_CAPACITY_FRAMES, std::memory_order_release);
