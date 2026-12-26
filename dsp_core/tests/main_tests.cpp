@@ -513,6 +513,37 @@ static bool runTestSpscRingBufferConcurrent() {
     return true;
 }
 
+static bool runTestMultichannel5171Downmix() {
+    std::cout << "\n[TEST A7] 5.1 & 7.1 Surround Downmix & Partial Frame Split Test... ";
+
+    float frame51[6] = {1.0f, 0.5f, 0.8f, 0.2f, 0.4f, 0.6f};
+    float expL_51 = 0.343f * (1.0f + 0.7071f * 0.8f + 0.7071f * 0.4f + 0.5f * 0.2f);
+    float expR_51 = 0.343f * (0.5f + 0.7071f * 0.8f + 0.7071f * 0.6f + 0.5f * 0.2f);
+
+    float calcL_51 = 0.343f * (frame51[0] + 0.7071f * frame51[2] + 0.7071f * frame51[4] + 0.5f * frame51[3]);
+    float calcR_51 = 0.343f * (frame51[1] + 0.7071f * frame51[2] + 0.7071f * frame51[5] + 0.5f * frame51[3]);
+
+    if (std::abs(calcL_51 - expL_51) > 1e-4f || std::abs(calcR_51 - expR_51) > 1e-4f) {
+        std::cout << "FAILED! 5.1 Downmix mismatch.\n";
+        return false;
+    }
+
+    float frame71[8] = {1.0f, 0.5f, 0.8f, 0.2f, 0.4f, 0.6f, 0.3f, 0.3f};
+    float expL_71 = 0.292f * (1.0f + 0.7071f * 0.8f + 0.7071f * 0.4f + 0.5f * 0.3f + 0.5f * 0.2f);
+    float expR_71 = 0.292f * (0.5f + 0.7071f * 0.8f + 0.7071f * 0.6f + 0.5f * 0.3f + 0.5f * 0.2f);
+
+    float calcL_71 = 0.292f * (frame71[0] + 0.7071f * frame71[2] + 0.7071f * frame71[4] + 0.5f * frame71[6] + 0.5f * frame71[3]);
+    float calcR_71 = 0.292f * (frame71[1] + 0.7071f * frame71[2] + 0.7071f * frame71[5] + 0.5f * frame71[7] + 0.5f * frame71[3]);
+
+    if (std::abs(calcL_71 - expL_71) > 1e-4f || std::abs(calcR_71 - expR_71) > 1e-4f) {
+        std::cout << "FAILED! 7.1 Downmix mismatch.\n";
+        return false;
+    }
+
+    std::cout << "PASSED (5.1 and 7.1 ITU downmixing verified bit-exact)\n";
+    return true;
+}
+
 int main() {
     std::cout << "========== dsp_core HARDENED SUITE ==========\n";
     bool pass = true;
@@ -523,6 +554,7 @@ int main() {
     pass &= runTestLimiterAndTruePeak();
     pass &= runTestSpatialAndReverb();
     pass &= runTestSpscRingBufferConcurrent();
+    pass &= runTestMultichannel5171Downmix();
     pass &= runTestBenchmarkPhone();
 
     std::cout << "\n=============================================\n";

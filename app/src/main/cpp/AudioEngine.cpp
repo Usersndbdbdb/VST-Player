@@ -3,7 +3,6 @@
 
 AudioEngine::AudioEngine() {
     mLiveRingBuffer.assign(LIVE_BUFFER_CAPACITY_FLOATS, 0.0f);
-    mPreallocatedWriteBuffer.assign(TEMP_WRITE_CAPACITY, 0.0f);
 }
 
 AudioEngine::~AudioEngine() {
@@ -53,15 +52,13 @@ bool AudioEngine::createPlaybackStream() {
 }
 
 void AudioEngine::setLiveStreamingEnabled(bool enabled) {
-    mIsLiveStreaming.store(enabled);
+    mIsLiveStreaming.store(enabled, std::memory_order_release);
     if (!enabled) {
-        while (mIsWritingLivePcm.load(std::memory_order_relaxed)) {
-            // Wait for writer thread to finish
-        }
+        std::lock_guard<std::mutex> lock(mWriterMutex);
         mLiveReadFrame.store(0, std::memory_order_release);
         mLiveWriteFrame.store(0, std::memory_order_release);
-        mHasLeftoverSample = false;
-        mLeftoverSample = 0.0f;
+        mLeftoverChannelCount = 0;
+        std::fill(std::begin(mLeftoverChannelBuffer), std::end(mLeftoverChannelBuffer), 0.0f);
     }
 }
 
@@ -72,55 +69,24 @@ size_t AudioEngine::getLiveRingBufferOccupancy() const {
 }
 
 void AudioEngine::writeLivePcmData(const float *pcmData, int32_t numSamples, int32_t channels) {
-    if (!mIsLiveStreaming.load() || pcmData == nullptr || numSamples <= 0) return;
+    if (!mIsLiveStreaming.load(std::memory_order_acquire) || pcmData == nullptr || numSamples <= 0) return;
 
-    mIsWritingLivePcm.store(true, std::memory_order_relaxed);
-
-    int inChannels = (channels <= 1) ? 1 : ((channels == 2) ? 2 : channels);
-    size_t writeIdx = 0;
-
-    if (inChannels == 1) {
-        for (int i = 0; i < numSamples && writeIdx + 1 < TEMP_WRITE_CAPACITY; ++i) {
-            float s = pcmData[i];
-            mPreallocatedWriteBuffer[writeIdx++] = s;
-            mPreallocatedWriteBuffer[writeIdx++] = s;
-        }
-    } else if (inChannels == 2) {
-        int idx = 0;
-        if (mHasLeftoverSample && numSamples > 0 && writeIdx + 1 < TEMP_WRITE_CAPACITY) {
-            mPreallocatedWriteBuffer[writeIdx++] = mLeftoverSample;
-            mPreallocatedWriteBuffer[writeIdx++] = pcmData[0];
-            idx = 1;
-            mHasLeftoverSample = false;
-        }
-
-        while (idx + 1 < numSamples && writeIdx + 1 < TEMP_WRITE_CAPACITY) {
-            mPreallocatedWriteBuffer[writeIdx++] = pcmData[idx];
-            mPreallocatedWriteBuffer[writeIdx++] = pcmData[idx + 1];
-            idx += 2;
-        }
-
-        if (idx < numSamples) {
-            mLeftoverSample = pcmData[idx];
-            mHasLeftoverSample = true;
-        }
-    } else {
-        int idx = 0;
-        while (idx + inChannels <= numSamples && writeIdx + 1 < TEMP_WRITE_CAPACITY) {
-            float l = pcmData[idx];
-            float r = pcmData[idx + 1];
-            float c = (inChannels > 2) ? pcmData[idx + 2] : 0.0f;
-            float ls = (inChannels > 4) ? pcmData[idx + 4] : 0.0f;
-            float rs = (inChannels > 5) ? pcmData[idx + 5] : 0.0f;
-
-            mPreallocatedWriteBuffer[writeIdx++] = l + 0.7071f * c + 0.7071f * ls;
-            mPreallocatedWriteBuffer[writeIdx++] = r + 0.7071f * c + 0.7071f * rs;
-            idx += inChannels;
-        }
+    int inChannels = (channels <= 1) ? 1 : ((channels > static_cast<int32_t>(MAX_CHANNELS)) ? static_cast<int32_t>(MAX_CHANNELS) : channels);
+    if (inChannels == 3 || inChannels == 5 || inChannels == 7) {
+        LOGW("Unsupported channel layout count: %d. Rejecting write.", inChannels);
+        return;
     }
 
-    size_t framesToWrite = writeIdx / 2;
-    if (framesToWrite > 0) {
+    std::lock_guard<std::mutex> lock(mWriterMutex);
+    if (!mIsLiveStreaming.load(std::memory_order_acquire)) return;
+
+    size_t inSampleIdx = 0;
+    size_t subchunkFloatIdx = 0;
+
+    auto flushSubchunk = [&]() {
+        size_t framesToWrite = subchunkFloatIdx / 2;
+        if (framesToWrite == 0) return;
+
         size_t writeFrame = mLiveWriteFrame.load(std::memory_order_relaxed);
         size_t readFrame = mLiveReadFrame.load(std::memory_order_acquire);
 
@@ -134,14 +100,68 @@ void AudioEngine::writeLivePcmData(const float *pcmData, int32_t numSamples, int
 
         for (size_t f = 0; f < framesAccepted; ++f) {
             size_t bufIdx = ((writeFrame + f) % LIVE_BUFFER_CAPACITY_FRAMES) * 2;
-            mLiveRingBuffer[bufIdx] = mPreallocatedWriteBuffer[f * 2];
-            mLiveRingBuffer[bufIdx + 1] = mPreallocatedWriteBuffer[f * 2 + 1];
+            mLiveRingBuffer[bufIdx] = mSubchunkStereoBuffer[f * 2];
+            mLiveRingBuffer[bufIdx + 1] = mSubchunkStereoBuffer[f * 2 + 1];
         }
 
         mLiveWriteFrame.store((writeFrame + framesAccepted) % LIVE_BUFFER_CAPACITY_FRAMES, std::memory_order_release);
+        subchunkFloatIdx = 0;
+    };
+
+    while (inSampleIdx < static_cast<size_t>(numSamples)) {
+        float frame[MAX_CHANNELS]{0.0f};
+        size_t samplesInFrame = 0;
+
+        if (mLeftoverChannelCount > 0) {
+            for (size_t k = 0; k < mLeftoverChannelCount; ++k) {
+                frame[k] = mLeftoverChannelBuffer[k];
+            }
+            samplesInFrame = mLeftoverChannelCount;
+            mLeftoverChannelCount = 0;
+        }
+
+        while (samplesInFrame < static_cast<size_t>(inChannels) && inSampleIdx < static_cast<size_t>(numSamples)) {
+            frame[samplesInFrame++] = pcmData[inSampleIdx++];
+        }
+
+        if (samplesInFrame < static_cast<size_t>(inChannels)) {
+            for (size_t k = 0; k < samplesInFrame; ++k) {
+                mLeftoverChannelBuffer[k] = frame[k];
+            }
+            mLeftoverChannelCount = samplesInFrame;
+            break;
+        }
+
+        float outL = 0.0f;
+        float outR = 0.0f;
+
+        if (inChannels == 1) { // Mono
+            outL = frame[0];
+            outR = frame[0];
+        } else if (inChannels == 2) { // Stereo
+            outL = frame[0];
+            outR = frame[1];
+        } else if (inChannels == 6) { // 5.1 Surround (L, R, C, LFE, Ls, Rs)
+            float l = frame[0], r = frame[1], c = frame[2], lfe = frame[3], ls = frame[4], rs = frame[5];
+            outL = 0.343f * (l + 0.7071f * c + 0.7071f * ls + 0.5f * lfe);
+            outR = 0.343f * (r + 0.7071f * c + 0.7071f * rs + 0.5f * lfe);
+        } else if (inChannels == 8) { // 7.1 Surround (L, R, C, LFE, Ls, Rs, Rls, Rrs)
+            float l = frame[0], r = frame[1], c = frame[2], lfe = frame[3], ls = frame[4], rs = frame[5], rls = frame[6], rrs = frame[7];
+            outL = 0.292f * (l + 0.7071f * c + 0.7071f * ls + 0.5f * rls + 0.5f * lfe);
+            outR = 0.292f * (r + 0.7071f * c + 0.7071f * rs + 0.5f * rrs + 0.5f * lfe);
+        }
+
+        mSubchunkStereoBuffer[subchunkFloatIdx++] = outL;
+        mSubchunkStereoBuffer[subchunkFloatIdx++] = outR;
+
+        if (subchunkFloatIdx >= SUBCHUNK_STEREO_FLOATS) {
+            flushSubchunk();
+        }
     }
 
-    mIsWritingLivePcm.store(false, std::memory_order_relaxed);
+    if (subchunkFloatIdx > 0) {
+        flushSubchunk();
+    }
 }
 
 float AudioEngine::getOutputPeakDb() {

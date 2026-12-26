@@ -140,15 +140,19 @@ private:
     std::atomic<uint64_t> mOverflowCount{0};
     std::atomic<uint64_t> mUnderflowCount{0};
     std::atomic<bool> mIsLiveStreaming{false};
-    std::atomic<bool> mIsWritingLivePcm{false};
     std::atomic<float> mOutputPeak{0.0f};
 
-    float mLeftoverSample{0.0f};
-    bool mHasLeftoverSample{false};
+    // Multichannel Frame Leftover Buffer (up to 8 channels: 7.1 surround)
+    static constexpr size_t MAX_CHANNELS = 8;
+    float mLeftoverChannelBuffer[MAX_CHANNELS]{};
+    size_t mLeftoverChannelCount{0};
 
-    // Preallocated Write Conversion Storage (Zero-Allocation on Audio Writer Thread)
-    static constexpr size_t TEMP_WRITE_CAPACITY = 16384;
-    std::vector<float> mPreallocatedWriteBuffer;
+    // Preallocated Subchunk Conversion Storage (4096 floats = 2048 stereo frames)
+    static constexpr size_t SUBCHUNK_STEREO_FLOATS = 4096;
+    float mSubchunkStereoBuffer[SUBCHUNK_STEREO_FLOATS]{};
+
+    // Writer Synchronization (Serializes producers outside Oboe audio callback)
+    std::mutex mWriterMutex;
 
     std::atomic<float> mTrackVol{1.0f};
 
