@@ -5,9 +5,7 @@ import android.content.Context
 import android.content.Intent
 import android.media.audiofx.AudioEffect
 import android.util.Log
-import com.tj.vstplayer.audio.DryOutputMuter
 import com.tj.vstplayer.audio.GlobalSystemAudioEffects
-import com.tj.vstplayer.service.SystemAudioService
 
 class AudioSessionReceiver : BroadcastReceiver() {
 
@@ -33,17 +31,11 @@ class AudioSessionReceiver : BroadcastReceiver() {
             AudioEffect.ACTION_OPEN_AUDIO_EFFECT_CONTROL_SESSION -> {
                 Log.i(TAG, "[SESSION_OPEN] Received OPEN broadcast for Session $sessionId from $packageName")
 
-                // If Capture Mode is active, mute Spotify's dry output so user ONLY hears VST Player's wet output!
-                if (SystemAudioService.isServiceRunning) {
-                    DryOutputMuter.muteSessionDryOutput(sessionId)
-                }
-
                 // If Lite Mode is active, attach AudioEffects
                 GlobalSystemAudioEffects.attachSession(sessionId, packageName)
             }
             AudioEffect.ACTION_CLOSE_AUDIO_EFFECT_CONTROL_SESSION -> {
                 Log.i(TAG, "[SESSION_CLOSE] Received CLOSE broadcast for Session $sessionId from $packageName")
-                DryOutputMuter.unmuteSessionDryOutput(sessionId)
                 GlobalSystemAudioEffects.detachSession(sessionId)
             }
         }

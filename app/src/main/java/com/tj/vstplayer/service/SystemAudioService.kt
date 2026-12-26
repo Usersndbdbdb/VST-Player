@@ -9,8 +9,6 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.media.AudioAttributes
-import android.media.AudioFocusRequest
-import android.media.AudioManager
 import android.media.AudioFormat
 import android.media.AudioPlaybackCaptureConfiguration
 import android.media.AudioRecord
@@ -23,7 +21,6 @@ import android.os.Looper
 import android.util.Log
 import androidx.core.app.NotificationCompat
 import com.tj.vstplayer.audio.AudioEngineManager
-import com.tj.vstplayer.audio.DryOutputMuter
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -50,7 +47,6 @@ class SystemAudioService : Service() {
     private var captureJob: Job? = null
     private var mediaProjection: MediaProjection? = null
     private var audioRecord: AudioRecord? = null
-    private var audioFocusRequest: AudioFocusRequest? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -67,7 +63,6 @@ class SystemAudioService : Service() {
 
                 if (resultCode != 0 && resultData != null) {
                     startForegroundNotification()
-                    requestCaptureAudioFocus()
                     startSystemAudioCapture(resultCode, resultData)
                 }
             }
@@ -105,35 +100,6 @@ class SystemAudioService : Service() {
             startForeground(NOTIFICATION_ID, notification)
         }
         isServiceRunning = true
-    }
-
-    private fun requestCaptureAudioFocus() {
-        val audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
-        val focusAttributes = AudioAttributes.Builder()
-            .setUsage(AudioAttributes.USAGE_MEDIA)
-            .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
-            .build()
-
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            audioFocusRequest = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
-                .setAudioAttributes(focusAttributes)
-                .setAcceptsDelayedFocusGain(true)
-                .setOnAudioFocusChangeListener { focusChange ->
-                    Log.i(TAG, "[AUDIO_FOCUS] Focus change event: $focusChange")
-                }
-                .build()
-            val res = audioManager.requestAudioFocus(audioFocusRequest!!)
-            Log.i(TAG, "[AUDIO_FOCUS] Requested transient audio focus ducking (Result: $res)")
-        }
-    }
-
-    private fun abandonCaptureAudioFocus() {
-        val audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && audioFocusRequest != null) {
-            audioManager.abandonAudioFocusRequest(audioFocusRequest!!)
-            audioFocusRequest = null
-            Log.i(TAG, "[AUDIO_FOCUS] Abandoned audio focus request.")
-        }
     }
 
     @SuppressLint("MissingPermission")
@@ -187,7 +153,16 @@ class SystemAudioService : Service() {
         audioRecord?.startRecording()
         Log.i(TAG, "[CAPTURE_STARTED] AudioRecord recording at $sampleRate Hz Stereo! Excluded UID: ${android.os.Process.myUid()}")
 
+        // Explicitly initialize and start Oboe Native Audio Stream
         val audioEngineManager = AudioEngineManager()
+        if (!audioEngineManager.isRunning()) {
+            val initOk = audioEngineManager.initAudioEngine()
+            val startOk = audioEngineManager.startAudioEngine()
+            Log.i(TAG, "[OBOE_STARTUP] Native Audio Engine Init: $initOk | Start: $startOk | isRunning: ${audioEngineManager.isRunning()}")
+        } else {
+            Log.i(TAG, "[OBOE_ACTIVE] Native Audio Engine is already running (Active Device ID: ${audioEngineManager.getStats().deviceId})")
+        }
+
         audioEngineManager.setLiveStreamingEnabled(true)
 
         captureJob = CoroutineScope(Dispatchers.IO).launch {
@@ -198,6 +173,7 @@ class SystemAudioService : Service() {
 
             var peakInputSample = 0.0f
             var sampleCounter = 0
+            var totalReads = 0L
 
             while (audioRecord?.recordingState == AudioRecord.RECORDSTATE_RECORDING) {
                 val readShorts = audioRecord?.read(audioDataShorts, 0, audioDataShorts.size) ?: -1
@@ -207,6 +183,7 @@ class SystemAudioService : Service() {
                 }
 
                 if (readShorts > 0) {
+                    totalReads++
                     for (i in 0 until readShorts) {
                         val normSample = audioDataShorts[i] / 32768.0f
                         audioDataFloats[i] = normSample
@@ -218,12 +195,12 @@ class SystemAudioService : Service() {
                     if (sampleCounter >= 48000) {
                         val inputPeakDb = 20.0f * log10(maxOf(peakInputSample, 1e-5f))
                         val outputPeakDb = audioEngineManager.getOutputPeakDb()
-                        val recordState = audioRecord?.recordingState ?: -1
+                        val stats = audioEngineManager.getStats()
 
-                        Log.i(TAG, "[CAPTURE_METER] State: $recordState | INPUT Peak: %.4f (%.1f dBFS) | OUTPUT Peak: %.1f dBFS".format(peakInputSample, inputPeakDb, outputPeakDb))
+                        Log.i(TAG, "[DIAG_METER] Reads: $totalReads | Input Peak: %.1f dBFS | Output Peak: %.1f dBFS | Oboe Running: ${stats.isRunning} | Device ID: ${stats.deviceId} | SR: ${stats.sampleRate} Hz".format(inputPeakDb, outputPeakDb))
 
                         if (peakInputSample < 1e-3f) {
-                            Log.w(TAG, "CAPTURE SILENT - app may have blocked capture or no matching audio")
+                            Log.w(TAG, "[DIAG_SILENT] Input PCM is quiet - Spotify may be paused or uncapturable")
                         }
 
                         peakInputSample = 0.0f
@@ -252,9 +229,6 @@ class SystemAudioService : Service() {
             Log.e(TAG, "Error stopping mediaProjection", e)
         }
         mediaProjection = null
-
-        DryOutputMuter.unmuteAllSessions()
-        abandonCaptureAudioFocus()
 
         AudioEngineManager().setLiveStreamingEnabled(false)
 
