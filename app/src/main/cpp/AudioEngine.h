@@ -31,11 +31,9 @@ public:
     bool isLiveStreaming() const { return mIsLiveStreaming.load(); }
     void writeLivePcmData(const float *pcmData, int32_t numSamples);
     float getOutputPeakDb();
-    size_t getLiveRingBufferOccupancy() const {
-        size_t writeIdx = mLiveWriteIndex.load();
-        size_t readIdx = mLiveReadIndex.load();
-        return (writeIdx + LIVE_BUFFER_CAPACITY - readIdx) % LIVE_BUFFER_CAPACITY;
-    }
+    size_t getLiveRingBufferOccupancy() const;
+    uint64_t getOverflowCount() const { return mOverflowCount.load(); }
+    uint64_t getUnderflowCount() const { return mUnderflowCount.load(); }
 
     // Audio Output Device Routing
     bool setDeviceId(int32_t deviceId);
@@ -132,11 +130,15 @@ private:
     std::atomic<bool> mIsRunning{false};
     std::atomic<int32_t> mDeviceId{oboe::kUnspecified};
 
-    // Live System Audio Streaming Ring Buffer (384,000 floats = 4 seconds of stereo at 48kHz)
-    static constexpr size_t LIVE_BUFFER_CAPACITY = 384000;
+    // SPSC Bounded Stereo Frame Ring Buffer (192,000 stereo frames = 384,000 floats = 4s @ 48kHz)
+    static constexpr size_t LIVE_BUFFER_CAPACITY_FRAMES = 192000;
+    static constexpr size_t LIVE_BUFFER_CAPACITY_FLOATS = LIVE_BUFFER_CAPACITY_FRAMES * 2;
+
     std::vector<float> mLiveRingBuffer;
-    std::atomic<size_t> mLiveReadIndex{0};
-    std::atomic<size_t> mLiveWriteIndex{0};
+    std::atomic<size_t> mLiveReadFrame{0};
+    std::atomic<size_t> mLiveWriteFrame{0};
+    std::atomic<uint64_t> mOverflowCount{0};
+    std::atomic<uint64_t> mUnderflowCount{0};
     std::atomic<bool> mIsLiveStreaming{false};
     std::atomic<float> mOutputPeak{0.0f};
 

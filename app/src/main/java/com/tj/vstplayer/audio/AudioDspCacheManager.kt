@@ -81,19 +81,26 @@ object AudioDspCacheManager {
 
     private const val TAG = "AudioDspCacheManager"
     private const val CACHE_DIR_NAME = "dsp_audio_cache"
+    private const val CACHE_FORMAT_VERSION = "v2_sha256"
 
     fun generateCacheKey(fileUri: Uri, fileSize: Long, dspState: DspStateParams): String {
+        return generateCacheKeyString(fileUri.toString(), fileSize, dspState)
+    }
+
+    fun generateCacheKeyString(fileUriStr: String, fileSize: Long, dspState: DspStateParams): String {
         val rawString = StringBuilder().apply {
-            append(fileUri.toString()).append("|")
+            append(CACHE_FORMAT_VERSION).append("|")
+            append(fileUriStr).append("|")
             append(fileSize).append("|")
             dspState.eqGains.forEach { append(it).append(",") }
             append("|c:").append(dspState.isCompEnabled).append(",").append(dspState.compThresh).append(",").append(dspState.compRatio)
-            append("|d:").append(dspState.isDelayEnabled).append(",").append(dspState.delayTime).append(",").append(dspState.delayFeedback)
-            append("|r:").append(dspState.isReverbEnabled).append(",").append(dspState.reverbRoom).append(",").append(dspState.reverbDamp)
+            append(",").append(dspState.compAttack).append(",").append(dspState.compRelease).append(",").append(dspState.compMakeup)
+            append("|d:").append(dspState.isDelayEnabled).append(",").append(dspState.delayTime).append(",").append(dspState.delayFeedback).append(",").append(dspState.delayWet)
+            append("|r:").append(dspState.isReverbEnabled).append(",").append(dspState.reverbRoom).append(",").append(dspState.reverbDamp).append(",").append(dspState.reverbWet)
             append("|l:").append(dspState.isLimiterEnabled).append(",").append(dspState.limiterCeiling).append(",").append(dspState.limiterThresh)
         }.toString()
 
-        return md5Hex(rawString)
+        return sha256Hex(rawString)
     }
 
     private fun getCacheDir(context: Context): File {
@@ -208,8 +215,8 @@ object AudioDspCacheManager {
         Log.i(TAG, "Cleared all DSP audio cache")
     }
 
-    private fun md5Hex(input: String): String {
-        val md = MessageDigest.getInstance("MD5")
+    private fun sha256Hex(input: String): String {
+        val md = MessageDigest.getInstance("SHA-256")
         val bytes = md.digest(input.toByteArray(Charsets.UTF_8))
         return bytes.joinToString("") { "%02x".format(it) }
     }

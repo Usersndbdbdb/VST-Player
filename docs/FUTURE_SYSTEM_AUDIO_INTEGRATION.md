@@ -4,23 +4,35 @@
 
 This document provides technical design specifications for integrating **TJ Audio Engine** (`libvstfx.so`) directly into a custom LineageOS / Android Open Source Project (AOSP) ROM build for Redmi Note 10S (`rosemary`).
 
-When compiled directly into AOSP/LineageOS, `libvstfx.so` acts as a native **AudioFlinger Sub-Mixer Effect Library**, processing all device audio output globally at the Audio HAL layer without requiring `MediaProjection` screen capture consent or runtime capture policy checks.
+When compiled directly into AOSP/LineageOS, `libvstfx.so` acts as a native **AudioFlinger Sub-Mixer Effect Library**, processing all unencrypted media audio output globally at the Audio HAL layer without requiring `MediaProjection` screen capture consent or runtime capture policy checks.
 
 ---
 
-## 2. Capabilities Matrix Comparison
+## 2. Audio Processing Architecture & Path Distinctions
+
+Understanding the distinction between Android audio stream categories is critical for custom ROM integration:
+
+| Stream / Path Category | Routing Mechanism | Custom ROM Integration Capability |
+|---|---|---|
+| **Standard Unencrypted Media** (Spotify, YouTube, Local Files, Games) | AudioFlinger `AUDIO_STREAM_MUSIC` Mixer | ✅ **Full Global Capture & DSP Insert** via `libvstfx.so` in `audio_effects.xml`. |
+| **Protected DRM Audio** (Netflix, Widevine L1 Secure Content) | Hardware Secure Memory Path directly to SoC Audio DSP | ⚠️ **Direct Hardware Path Bypasses Software AudioFlinger.** Processing requires modifying vendor HAL drivers. |
+| **Telephony / Voice Call Audio** | Cellular Modem CP DSP connected directly to Earpiece / Mic HAL | ❌ **Isolated Hardware Path.** Cellular voice audio does not pass through AudioFlinger media sub-mixers. |
+
+---
+
+## 3. Capabilities Matrix Comparison
 
 | Capability | Standard Android App (Unrooted) | Custom LineageOS ROM Build |
 |---|---|---|
 | Local Audio File DSP Processing | ✅ Full Support | ✅ Full Support |
 | App-specific Audio Session Effects | ✅ Supported (if session ID broadcasted) | ✅ Full Support |
 | Media Capture (`AudioPlaybackCapture`) | ⚠️ Restricted by capture policy & consent | ✅ Full Global Capture |
-| Protected DRM / Voice Call Audio Capture | ❌ Blocked by Android OS | ✅ Supported via AudioFlinger / HAL |
-| Global Low-Latency System DSP Insert | ❌ Not permitted for user apps | ✅ Built-in AudioFlinger HAL Effect Insert |
+| Unencrypted System Media Processing | ⚠️ Requires MediaProjection consent | ✅ Built-in AudioFlinger Sub-Mixer Insert |
+| Hardware Protected DRM / Telephony Audio | ❌ Blocked by Android OS & Secure HAL | ⚠️ Requires SoC Vendor HAL DSP Driver Patching |
 
 ---
 
-## 3. AudioFlinger & Audio HAL Integration Architecture
+## 4. AudioFlinger & Audio HAL Integration Architecture
 
 ### A. Android Effect Library Descriptor (`AELI` Export)
 The shared library `libvstfx.so` exports the standardized Android Effect Library Interface (`AELI` symbol) and C factory methods:
@@ -93,7 +105,7 @@ cc_library_shared {
 
 ---
 
-## 4. Verification & Testing Procedure on Custom ROM
+## 5. Verification & Testing Procedure on Custom ROM
 
 1. **Build ROM Image:** Compile LineageOS `mka bacon` with `libvstfx.so` included in vendor partition.
 2. **Verify Registration:** Execute `adb shell dumpsys media.audio_flinger` and confirm `tjaudio_master` is listed under active system effect chains.

@@ -2,7 +2,7 @@
 #include <algorithm>
 
 AudioEngine::AudioEngine() {
-    mLiveRingBuffer.assign(LIVE_BUFFER_CAPACITY, 0.0f);
+    mLiveRingBuffer.assign(LIVE_BUFFER_CAPACITY_FLOATS, 0.0f);
 }
 
 AudioEngine::~AudioEngine() {
@@ -54,20 +54,41 @@ bool AudioEngine::createPlaybackStream() {
 void AudioEngine::setLiveStreamingEnabled(bool enabled) {
     mIsLiveStreaming.store(enabled);
     if (!enabled) {
-        mLiveReadIndex.store(0);
-        mLiveWriteIndex.store(0);
+        mLiveReadFrame.store(0, std::memory_order_release);
+        mLiveWriteFrame.store(0, std::memory_order_release);
     }
+}
+
+size_t AudioEngine::getLiveRingBufferOccupancy() const {
+    size_t writeFrame = mLiveWriteFrame.load(std::memory_order_relaxed);
+    size_t readFrame = mLiveReadFrame.load(std::memory_order_relaxed);
+    return (writeFrame + LIVE_BUFFER_CAPACITY_FRAMES - readFrame) % LIVE_BUFFER_CAPACITY_FRAMES;
 }
 
 void AudioEngine::writeLivePcmData(const float *pcmData, int32_t numSamples) {
     if (!mIsLiveStreaming.load() || pcmData == nullptr || numSamples <= 0) return;
 
-    size_t writeIdx = mLiveWriteIndex.load();
-    for (int i = 0; i < numSamples; ++i) {
-        mLiveRingBuffer[writeIdx] = pcmData[i];
-        writeIdx = (writeIdx + 1) % LIVE_BUFFER_CAPACITY;
+    size_t framesToWrite = static_cast<size_t>(numSamples / 2);
+    if (framesToWrite == 0) return;
+
+    size_t writeFrame = mLiveWriteFrame.load(std::memory_order_relaxed);
+    size_t readFrame = mLiveReadFrame.load(std::memory_order_acquire);
+
+    size_t availableReadFrames = (writeFrame + LIVE_BUFFER_CAPACITY_FRAMES - readFrame) % LIVE_BUFFER_CAPACITY_FRAMES;
+    size_t availableWriteFrames = LIVE_BUFFER_CAPACITY_FRAMES - 1 - availableReadFrames;
+
+    size_t framesAccepted = std::min(framesToWrite, availableWriteFrames);
+    if (framesAccepted < framesToWrite) {
+        mOverflowCount.fetch_add(framesToWrite - framesAccepted, std::memory_order_relaxed);
     }
-    mLiveWriteIndex.store(writeIdx);
+
+    for (size_t f = 0; f < framesAccepted; ++f) {
+        size_t bufIdx = ((writeFrame + f) % LIVE_BUFFER_CAPACITY_FRAMES) * 2;
+        mLiveRingBuffer[bufIdx] = pcmData[f * 2];
+        mLiveRingBuffer[bufIdx + 1] = pcmData[f * 2 + 1];
+    }
+
+    mLiveWriteFrame.store((writeFrame + framesAccepted) % LIVE_BUFFER_CAPACITY_FRAMES, std::memory_order_release);
 }
 
 float AudioEngine::getOutputPeakDb() {
@@ -337,25 +358,26 @@ oboe::DataCallbackResult AudioEngine::onAudioReady(
     size_t bufferSize = mAudioBuffer.size();
     int32_t bufferChannels = mBufferChannels.load();
     bool looping = mIsLooping.load();
-
-    size_t liveReadIdx = mLiveReadIndex.load();
-    size_t liveWriteIdx = mLiveWriteIndex.load();
     float wavVol = mTrackVol.load();
+
+    size_t liveReadFrame = mLiveReadFrame.load(std::memory_order_relaxed);
+    size_t liveWriteFrame = mLiveWriteFrame.load(std::memory_order_acquire);
+
+    size_t availableReadFrames = (liveWriteFrame + LIVE_BUFFER_CAPACITY_FRAMES - liveReadFrame) % LIVE_BUFFER_CAPACITY_FRAMES;
+    size_t framesToRead = std::min(static_cast<size_t>(numFrames), availableReadFrames);
+
+    if (isLiveStreaming && framesToRead < static_cast<size_t>(numFrames)) {
+        mUnderflowCount.fetch_add(numFrames - framesToRead, std::memory_order_relaxed);
+    }
 
     for (int i = 0; i < numFrames; ++i) {
         float liveLeft = 0.0f;
         float liveRight = 0.0f;
 
-        if (isLiveStreaming && liveReadIdx != liveWriteIdx) {
-            liveLeft = mLiveRingBuffer[liveReadIdx];
-            liveReadIdx = (liveReadIdx + 1) % LIVE_BUFFER_CAPACITY;
-
-            if (liveReadIdx != liveWriteIdx) {
-                liveRight = mLiveRingBuffer[liveReadIdx];
-                liveReadIdx = (liveReadIdx + 1) % LIVE_BUFFER_CAPACITY;
-            } else {
-                liveRight = liveLeft;
-            }
+        if (isLiveStreaming && static_cast<size_t>(i) < framesToRead) {
+            size_t bufIdx = ((liveReadFrame + i) % LIVE_BUFFER_CAPACITY_FRAMES) * 2;
+            liveLeft = mLiveRingBuffer[bufIdx];
+            liveRight = mLiveRingBuffer[bufIdx + 1];
         }
 
         float wavLeft = 0.0f;
@@ -387,7 +409,10 @@ oboe::DataCallbackResult AudioEngine::onAudioReady(
         outputBuffer[i * 2 + 1] = liveRight + wavRight;
     }
 
-    mLiveReadIndex.store(liveReadIdx);
+    if (isLiveStreaming && framesToRead > 0) {
+        mLiveReadFrame.store((liveReadFrame + framesToRead) % LIVE_BUFFER_CAPACITY_FRAMES, std::memory_order_release);
+    }
+
     mPlaybackIndex.store(currentPlaybackIdx);
 
     // Process entire block through standalone dsp_core module

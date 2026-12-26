@@ -5,19 +5,21 @@ import android.media.audiofx.DynamicsProcessing
 import android.media.audiofx.Equalizer
 import android.os.Build
 import android.util.Log
+import java.util.concurrent.ConcurrentHashMap
 
 class DryOutputMuter {
 
     companion object {
         private const val TAG = "DryOutputMuter"
 
-        private val mutedEqualizers = mutableMapOf<Int, Equalizer>()
-        private val mutedDynamicsProcessings = mutableMapOf<Int, DynamicsProcessing>()
+        private val mutedEqualizers = ConcurrentHashMap<Int, Equalizer>()
+        private val mutedDynamicsProcessings = ConcurrentHashMap<Int, DynamicsProcessing>()
 
-        fun muteSessionDryOutput(sessionId: Int) {
-            if (sessionId == 0 || sessionId == AudioEffect.ERROR_BAD_VALUE) return
+        fun muteSessionDryOutput(sessionId: Int): Boolean {
+            if (sessionId == 0 || sessionId == AudioEffect.ERROR_BAD_VALUE) return false
+            var success = false
             try {
-                if (mutedEqualizers.containsKey(sessionId) || mutedDynamicsProcessings.containsKey(sessionId)) return
+                if (mutedEqualizers.containsKey(sessionId) || mutedDynamicsProcessings.containsKey(sessionId)) return true
 
                 // Stage 1: Attach DynamicsProcessing on session ID and set -96 dB gain across all stages
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
@@ -54,6 +56,7 @@ class DryOutputMuter {
 
                         dp.enabled = true
                         mutedDynamicsProcessings[sessionId] = dp
+                        success = true
                         Log.i(TAG, "[DRY_MUTE_DP] Applied -96.0 dB total mute to Dry Session ID $sessionId via DynamicsProcessing!")
                     } catch (e: Exception) {
                         Log.w(TAG, "DynamicsProcessing dry mute failed on session $sessionId: ${e.message}")
@@ -61,24 +64,28 @@ class DryOutputMuter {
                 }
 
                 // Stage 2: Fallback Equalizer set to minimum level
-                try {
-                    val eq = Equalizer(1000, sessionId)
-                    val minLevel = eq.bandLevelRange[0]
-                    val numBands = eq.numberOfBands
+                if (!success) {
+                    try {
+                        val eq = Equalizer(1000, sessionId)
+                        val minLevel = eq.bandLevelRange[0]
+                        val numBands = eq.numberOfBands
 
-                    for (b in 0 until numBands) {
-                        eq.setBandLevel(b.toShort(), minLevel)
+                        for (b in 0 until numBands) {
+                            eq.setBandLevel(b.toShort(), minLevel)
+                        }
+                        eq.enabled = true
+                        mutedEqualizers[sessionId] = eq
+                        success = true
+                        Log.i(TAG, "[DRY_MUTE_EQ] Applied minimum level ($minLevel mB) to Dry Session ID $sessionId via Equalizer!")
+                    } catch (e: Exception) {
+                        Log.w(TAG, "Equalizer dry mute failed on session $sessionId: ${e.message}")
                     }
-                    eq.enabled = true
-                    mutedEqualizers[sessionId] = eq
-                    Log.i(TAG, "[DRY_MUTE_EQ] Applied minimum level ($minLevel mB) to Dry Session ID $sessionId via Equalizer!")
-                } catch (e: Exception) {
-                    Log.w(TAG, "Equalizer dry mute failed on session $sessionId: ${e.message}")
                 }
 
             } catch (e: Exception) {
                 Log.e(TAG, "[DRY_MUTE_ERROR] Error muting Dry Session $sessionId", e)
             }
+            return success
         }
 
         fun unmuteSessionDryOutput(sessionId: Int) {

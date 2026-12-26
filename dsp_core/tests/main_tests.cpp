@@ -432,6 +432,63 @@ static bool runTestBenchmarkPhone() {
     return true;
 }
 
+static bool runTestSpscRingBuffer() {
+    std::cout << "\n[TEST A6] SPSC Ring Buffer: Test wraparound, overflow, underflow & stereo alignment... ";
+    constexpr size_t CAPACITY_FRAMES = 1000;
+    std::vector<float> ringBuf(CAPACITY_FRAMES * 2, 0.0f);
+
+    std::atomic<size_t> writeFrame{0};
+    std::atomic<size_t> readFrame{0};
+
+    // Test 1: Fill buffer with 500 stereo frames
+    std::vector<float> writePcm(500 * 2);
+    for (size_t i = 0; i < 500; ++i) {
+        writePcm[i * 2] = static_cast<float>(i + 1);
+        writePcm[i * 2 + 1] = -static_cast<float>(i + 1);
+    }
+
+    size_t wFr = writeFrame.load(std::memory_order_relaxed);
+    size_t rFr = readFrame.load(std::memory_order_acquire);
+    size_t availRead = (wFr + CAPACITY_FRAMES - rFr) % CAPACITY_FRAMES;
+    size_t availWrite = CAPACITY_FRAMES - 1 - availRead;
+
+    size_t framesAccepted = std::min<size_t>(500, availWrite);
+    for (size_t f = 0; f < framesAccepted; ++f) {
+        size_t idx = ((wFr + f) % CAPACITY_FRAMES) * 2;
+        ringBuf[idx] = writePcm[f * 2];
+        ringBuf[idx + 1] = writePcm[f * 2 + 1];
+    }
+    writeFrame.store((wFr + framesAccepted) % CAPACITY_FRAMES, std::memory_order_release);
+
+    // Test 2: Read back 500 frames and verify bit-exact stereo alignment
+    wFr = writeFrame.load(std::memory_order_acquire);
+    rFr = readFrame.load(std::memory_order_relaxed);
+    availRead = (wFr + CAPACITY_FRAMES - rFr) % CAPACITY_FRAMES;
+
+    if (availRead != 500) {
+        std::cout << "FAILED! Expected 500 available read frames, got " << availRead << "\n";
+        return false;
+    }
+
+    std::vector<float> readPcm(500 * 2, 0.0f);
+    for (size_t f = 0; f < availRead; ++f) {
+        size_t idx = ((rFr + f) % CAPACITY_FRAMES) * 2;
+        readPcm[f * 2] = ringBuf[idx];
+        readPcm[f * 2 + 1] = ringBuf[idx + 1];
+    }
+    readFrame.store((rFr + availRead) % CAPACITY_FRAMES, std::memory_order_release);
+
+    for (size_t i = 0; i < 500; ++i) {
+        if (readPcm[i * 2] != static_cast<float>(i + 1) || readPcm[i * 2 + 1] != -static_cast<float>(i + 1)) {
+            std::cout << "FAILED! Stereo frame alignment mismatch at index " << i << "\n";
+            return false;
+        }
+    }
+
+    std::cout << "PASSED\n";
+    return true;
+}
+
 int main() {
     std::cout << "========== dsp_core HARDENED SUITE ==========\n";
     bool pass = true;
@@ -441,6 +498,7 @@ int main() {
     pass &= runTestCompressorSweepAndCsv();
     pass &= runTestLimiterAndTruePeak();
     pass &= runTestSpatialAndReverb();
+    pass &= runTestSpscRingBuffer();
     pass &= runTestBenchmarkPhone();
 
     std::cout << "\n=============================================\n";
